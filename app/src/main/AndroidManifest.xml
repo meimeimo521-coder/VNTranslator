@@ -11,6 +11,7 @@
     <!-- Android 13+ 通知权限（用于展示前台服务常驻通知） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- 开启 usesCleartextTraffic 以兼容高校/内网未配置 HTTPS 的 http:// 私有大模型接口 -->
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"

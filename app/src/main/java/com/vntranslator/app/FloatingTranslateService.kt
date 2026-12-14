@@ -23,6 +23,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -39,7 +40,6 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import okhttp3.Call
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -90,9 +90,8 @@ class FloatingTranslateService : Service() {
     private var isAutoMode = false
     private var isSelectionMode = false
     private var forceRescanCurrentFrame = false
-    private val isPipelineBusy = AtomicBoolean(false)
+    private val isOcrBusy = AtomicBoolean(false)
     private val requestTokenGen = AtomicLong(0L)
-    private var activeHttpCall: Call? = null
     private var lastSourceText: String = ""
     private var lastNormalizedText: String = ""
     private var lastKnownOfflineMode: Boolean = false
@@ -122,7 +121,7 @@ class FloatingTranslateService : Service() {
     private val autoScanRunnable = object : Runnable {
         override fun run() {
             if (!isAutoMode) return
-            if (!isSelectionMode && !isPipelineBusy.get()) {
+            if (!isSelectionMode && !isOcrBusy.get()) {
                 triggerCaptureAndTranslate(isManual = false)
             }
             val delayMs = (prefsManager.scanIntervalSec * 1000f)
@@ -208,10 +207,10 @@ class FloatingTranslateService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        requestTokenGen.incrementAndGet()
         stopAutoMode()
 
-        activeHttpCall?.cancel()
-        activeHttpCall = null
+        translator.cancelActiveCall()
 
         removeSelectionOverlay()
         removeFloatingOverlays()
@@ -627,9 +626,7 @@ class FloatingTranslateService : Service() {
             lastKnownOfflineMode = currentOffline
             // 切换模式后使旧请求失效并清空上次去重原文，方便立即用新引擎重翻当前句
             requestTokenGen.incrementAndGet()
-            activeHttpCall?.cancel()
-            activeHttpCall = null
-            isPipelineBusy.set(false)
+            translator.cancelActiveCall()
             lastSourceText = ""
             lastNormalizedText = ""
             forceRescanCurrentFrame = true
@@ -648,136 +645,188 @@ class FloatingTranslateService : Service() {
     }
 
     /**
-     * 触发一次截屏 -> 裁剪 -> ML Kit 离线 OCR -> 去重 -> 调用 OpenAI 翻译
+     * 触发一次截屏 -> 裁剪 -> ML Kit 离线 OCR -> 断行合并与去重 -> 离线或 SSE 流式在线翻译
      */
     private fun triggerCaptureAndTranslate(isManual: Boolean) {
         if (isSelectionMode || !isRunning) return
 
-        if (isManual) {
-            // 手动单次点击时取消上一个未完成的网络请求，优先响应本次请求
-            activeHttpCall?.cancel()
-            activeHttpCall = null
-            isPipelineBusy.set(true)
+        val manualTriggerToken = if (isManual) {
+            // 手动单次点击时立即取消上一个未完成的网络请求，优先响应本次操作
+            val token = requestTokenGen.incrementAndGet()
+            translator.cancelActiveCall()
+            token
         } else {
-            if (!isPipelineBusy.compareAndSet(false, true)) {
+            if (!isOcrBusy.compareAndSet(false, true)) {
                 return
             }
+            0L
         }
 
-        val currentToken = requestTokenGen.incrementAndGet()
-
         if (captureExecutor.isShutdown) {
-            isPipelineBusy.set(false)
+            if (!isManual) isOcrBusy.set(false)
             return
         }
 
-        captureExecutor.execute {
-            val allowCached = isManual || forceRescanCurrentFrame
-            forceRescanCurrentFrame = false
+        try {
+            captureExecutor.execute {
+                val allowCached = isManual || forceRescanCurrentFrame
+                forceRescanCurrentFrame = false
 
-            val croppedBitmap = captureAndCropBitmap(allowCachedFrame = allowCached)
-            if (croppedBitmap == null) {
-                if (currentToken == requestTokenGen.get()) {
-                    isPipelineBusy.set(false)
-                }
-                if (isManual) {
-                    mainHandler.post {
-                        if (isRunning && currentToken == requestTokenGen.get()) {
-                            showTranslationMessage("未能截取屏幕画面，请稍后重试")
-                        }
-                    }
-                }
-                return@execute
-            }
-
-            val inputImage = InputImage.fromBitmap(croppedBitmap, 0)
-            textRecognizer.process(inputImage)
-                .addOnSuccessListener { visionText ->
-                    if (!isRunning || currentToken != requestTokenGen.get()) return@addOnSuccessListener
-
-                    val mergedText = visionText.text
-                        .replace(Regex("[\\r\\n]+"), " ")
-                        .replace(Regex("\\s+"), " ")
-                        .trim()
-
-                    val normalized = normalizeForDedup(mergedText)
-                    if (mergedText.isEmpty() || normalized.isEmpty()) {
-                        isPipelineBusy.set(false)
-                        if (isManual) {
-                            showTranslationMessage("未识别到英文台词，请重新框选台词区域")
-                        }
-                        return@addOnSuccessListener
-                    }
-
-                    // 自动模式下，若与上次翻译文本完全一致或去除标点空格后一致则跳过
-                    if (!isManual && (mergedText == lastSourceText || normalized == lastNormalizedText)) {
-                        isPipelineBusy.set(false)
-                        return@addOnSuccessListener
-                    }
-
-                    showTranslationMessage("翻译中...")
-
-                    if (prefsManager.isOfflineMode) {
-                        offlineTranslator.translate(
-                            text = mergedText,
-                            onSuccess = { translated ->
-                                mainHandler.post {
-                                    if (!isRunning || currentToken != requestTokenGen.get()) return@post
-                                    isPipelineBusy.set(false)
-                                    lastSourceText = mergedText
-                                    lastNormalizedText = normalized
-                                    showTranslationMessage(translated)
-                                }
-                            },
-                            onError = { errMsg ->
-                                mainHandler.post {
-                                    if (!isRunning || currentToken != requestTokenGen.get()) return@post
-                                    isPipelineBusy.set(false)
-                                    // 记录本次失败的归一化文本避免自动模式高频刷屏；手动单次或切换模式仍可立刻重试
-                                    lastNormalizedText = normalized
-                                    showTranslationMessage(errMsg)
-                                }
-                            }
-                        )
-                    } else {
-                        activeHttpCall = translator.translateAsync(
-                            apiUrl = prefsManager.apiUrl,
-                            apiKey = prefsManager.apiKey,
-                            model = prefsManager.modelName,
-                            englishText = mergedText
-                        ) { result ->
-                            mainHandler.post {
-                                if (!isRunning || currentToken != requestTokenGen.get()) return@post
-                                activeHttpCall = null
-                                isPipelineBusy.set(false)
-                                result.onSuccess { translated ->
-                                    lastSourceText = mergedText
-                                    lastNormalizedText = normalized
-                                    showTranslationMessage(translated)
-                                }.onFailure { error ->
-                                    // 记录本次失败的归一化文本，防止自动模式每秒对同一句台词重复报错刷屏；手动点击单次仍可重试
-                                    lastNormalizedText = normalized
-                                    val errMsg = error.message ?: "未知错误"
-                                    showTranslationMessage("翻译失败：$errMsg")
-                                }
-                            }
-                        }
-                    }
-                }
-                .addOnFailureListener { error ->
-                    if (!isRunning || currentToken != requestTokenGen.get()) return@addOnFailureListener
-                    isPipelineBusy.set(false)
+                val croppedBitmap = captureAndCropBitmap(allowCachedFrame = allowCached)
+                if (croppedBitmap == null) {
+                    if (!isManual) isOcrBusy.set(false)
                     if (isManual) {
-                        showTranslationMessage("离线 OCR 失败：${error.message ?: "未知错误"}")
+                        mainHandler.post {
+                            if (isRunning && manualTriggerToken == requestTokenGen.get()) {
+                                showTranslationMessage("未能截取屏幕画面，请稍后重试")
+                            }
+                        }
                     }
+                    return@execute
                 }
-                .addOnCompleteListener {
-                    // 等 ML Kit 完整读取完毕后再回收裁剪 Bitmap，防止内存泄漏
-                    if (!croppedBitmap.isRecycled) {
-                        croppedBitmap.recycle()
+
+                val inputImage = InputImage.fromBitmap(croppedBitmap, 0)
+                textRecognizer.process(inputImage)
+                    .addOnSuccessListener { visionText ->
+                        if (!isRunning) return@addOnSuccessListener
+                        if (isManual && manualTriggerToken != requestTokenGen.get()) {
+                            return@addOnSuccessListener
+                        }
+
+                        // 将多行英文台词的换行与多余空白合并为单个空格，防止多行长句被截断腰斩
+                        val mergedText = visionText.text
+                            .replace("\r\n", "\n")
+                            .replace('\r', '\n')
+                            .replace(OCR_LINE_BREAK_REGEX, " ")
+                            .replace(MULTI_SPACE_REGEX, " ")
+                            .trim()
+
+                        val normalized = normalizeForDedup(mergedText)
+                        if (mergedText.isEmpty() || normalized.isEmpty()) {
+                            if (isManual) {
+                                showTranslationMessage("未识别到英文台词，请重新框选台词区域")
+                            }
+                            return@addOnSuccessListener
+                        }
+
+                        // 自动模式下，若与上次已派发翻译的文本一致（或去除标点空白后一致），直接跳过不打断在途流式输出
+                        if (!isManual && (mergedText == lastSourceText || normalized == lastNormalizedText)) {
+                            return@addOnSuccessListener
+                        }
+
+                        // 确认出现新台词（或手动重翻）：生成新原子令牌并取消上一句尚未完成的旧请求
+                        val currentToken = requestTokenGen.incrementAndGet()
+                        translator.cancelActiveCall()
+                        lastSourceText = mergedText
+                        lastNormalizedText = normalized
+
+                        showTranslationMessage("翻译中...")
+
+                        if (prefsManager.isOfflineMode) {
+                            offlineTranslator.translate(
+                                text = mergedText,
+                                onSuccess = { translated ->
+                                    mainHandler.post {
+                                        if (!isRunning || currentToken != requestTokenGen.get()) return@post
+                                        showTranslationMessage(translated)
+                                    }
+                                },
+                                onError = { errMsg ->
+                                    mainHandler.post {
+                                        if (!isRunning || currentToken != requestTokenGen.get()) return@post
+                                        showTranslationMessage(errMsg)
+                                    }
+                                }
+                            )
+                        } else {
+                            dispatchStreamingOnlineTranslate(
+                                englishText = mergedText,
+                                currentToken = currentToken
+                            )
+                        }
                     }
-                }
+                    .addOnFailureListener { error ->
+                        if (!isRunning) return@addOnFailureListener
+                        if (isManual && manualTriggerToken == requestTokenGen.get()) {
+                            showTranslationMessage("离线 OCR 失败：${error.message ?: "未知错误"}")
+                        }
+                    }
+                    .addOnCompleteListener {
+                        if (!isManual) {
+                            isOcrBusy.set(false)
+                        }
+                        // 等 ML Kit 完整读取完毕后再回收裁剪 Bitmap，防止内存泄漏
+                        if (!croppedBitmap.isRecycled) {
+                            croppedBitmap.recycle()
+                        }
+                    }
+            }
+        } catch (_: Exception) {
+            if (!isManual) isOcrBusy.set(false)
         }
+    }
+
+    /**
+     * 发起在线 SSE 流式翻译，并以约 50ms 节流间隔在主线程实时刷新悬浮窗译文
+     */
+    private fun dispatchStreamingOnlineTranslate(
+        englishText: String,
+        currentToken: Long
+    ) {
+        var lastUiUpdateMs = 0L
+        var pendingPartialText = ""
+        var isFlushScheduled = false
+
+        val flushStreamRunnable = Runnable {
+            isFlushScheduled = false
+            if (!isRunning || currentToken != requestTokenGen.get()) return@Runnable
+            if (pendingPartialText.isNotEmpty()) {
+                lastUiUpdateMs = SystemClock.uptimeMillis()
+                showTranslationMessage(pendingPartialText)
+            }
+        }
+
+        translator.translateAsync(
+            apiUrl = prefsManager.apiUrl,
+            apiKey = prefsManager.apiKey,
+            model = prefsManager.modelName,
+            englishText = englishText,
+            onStreamUpdate = { partialText ->
+                if (isRunning && currentToken == requestTokenGen.get()) {
+                    mainHandler.post {
+                        if (!isRunning || currentToken != requestTokenGen.get()) return@post
+                        pendingPartialText = partialText
+                        val now = SystemClock.uptimeMillis()
+                        val elapsed = now - lastUiUpdateMs
+                        if (elapsed >= STREAM_UI_THROTTLE_MS) {
+                            mainHandler.removeCallbacks(flushStreamRunnable)
+                            isFlushScheduled = false
+                            lastUiUpdateMs = now
+                            showTranslationMessage(partialText)
+                        } else if (!isFlushScheduled) {
+                            isFlushScheduled = true
+                            mainHandler.postDelayed(
+                                flushStreamRunnable,
+                                (STREAM_UI_THROTTLE_MS - elapsed).coerceAtLeast(10L)
+                            )
+                        }
+                    }
+                }
+            },
+            onResult = { result ->
+                mainHandler.post {
+                    mainHandler.removeCallbacks(flushStreamRunnable)
+                    isFlushScheduled = false
+                    if (!isRunning || currentToken != requestTokenGen.get()) return@post
+                    result.onSuccess { translated ->
+                        showTranslationMessage(translated)
+                    }.onFailure { error ->
+                        val errMsg = error.message ?: "未知错误"
+                        showTranslationMessage("翻译失败：$errMsg")
+                    }
+                }
+            }
+        )
     }
 
     /**
@@ -852,7 +901,7 @@ class FloatingTranslateService : Service() {
     }
 
     private fun normalizeForDedup(text: String): String {
-        return text.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+        return text.lowercase().replace(NON_ALNUM_REGEX, "")
     }
 
     private fun showTranslationMessage(message: String) {
@@ -929,6 +978,11 @@ class FloatingTranslateService : Service() {
         private const val NOTIFICATION_CHANNEL_ID = "vn_translator_capture_channel"
         private const val NOTIFICATION_ID = 1001
         private const val VIRTUAL_DISPLAY_NAME = "VNTranslatorCapture"
+        private const val STREAM_UI_THROTTLE_MS = 50L
+
+        private val OCR_LINE_BREAK_REGEX = Regex("\\s*\\n+\\s*")
+        private val MULTI_SPACE_REGEX = Regex("\\s+")
+        private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{N}]")
 
         @Volatile
         var isRunning: Boolean = false

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">VNTranslator</string>
-    <string name="app_subtitle">视觉小说屏幕实时悬浮翻译 v1.1</string>
+    <string name="app_subtitle">视觉小说屏幕实时悬浮翻译 v1.2</string>
 
     <string name="section_api_config">在线 API 翻译配置</string>
     <string name="hint_api_url">API Base URL</string>
