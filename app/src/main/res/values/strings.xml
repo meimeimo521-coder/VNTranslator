@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VNTranslator</string>
+    <string name="app_subtitle">视觉小说屏幕实时悬浮翻译</string>
+
+    <string name="section_api_config">翻译接口配置</string>
+    <string name="hint_api_url">API Base URL</string>
+    <string name="hint_api_key">API Key（仅保存在本机）</string>
+    <string name="hint_model_name">Model 名称</string>
+    <string name="hint_scan_interval">自动扫描间隔（秒）</string>
+
+    <string name="btn_grant_overlay">授予悬浮窗权限</string>
+    <string name="btn_start_service">启动悬浮翻译</string>
+    <string name="btn_stop_service">停止服务</string>
+
+    <string name="panel_select">框选</string>
+    <string name="panel_once">单次</string>
+    <string name="panel_auto_off">自动关</string>
+    <string name="panel_auto_on">自动开</string>
+
+    <string name="notification_channel_name">悬浮翻译服务</string>
+    <string name="notification_title">VNTranslator 正在运行</string>
+    <string name="notification_content">点击悬浮控制台可框选台词区域或开启自动翻译</string>
+
+    <string name="usage_tips">使用说明：\n1. 填写 API Key 并点击「授予悬浮窗权限」。\n2. 点击「启动悬浮翻译」并允许录屏权限，随后切换到视觉小说游戏。\n3. 点击右侧悬浮条的「框选」拖动框定英文对话框（未框选默认截取屏幕底部 30%）。\n4. 点击「单次」立即翻译，或点击「自动关」开启定时自动扫描；译文框支持拖动，轻点可隐藏。</string>
+</resources>

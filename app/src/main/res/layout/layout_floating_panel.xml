@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/panelRoot"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_floating_panel"
+    android:gravity="center_horizontal"
+    android:orientation="vertical"
+    android:paddingHorizontal="6dp"
+    android:paddingVertical="6dp">
+
+    <!-- 拖动把手 -->
+    <TextView
+        android:id="@+id/tvDragHandle"
+        android:layout_width="48dp"
+        android:layout_height="20dp"
+        android:gravity="center"
+        android:text="≡"
+        android:textColor="#B3FFFFFF"
+        android:textSize="14sp"
+        android:textStyle="bold" />
+
+    <!-- 框选区域按钮 -->
+    <TextView
+        android:id="@+id/btnSelectArea"
+        android:layout_width="48dp"
+        android:layout_height="34dp"
+        android:layout_marginTop="4dp"
+        android:background="@drawable/bg_panel_btn"
+        android:gravity="center"
+        android:text="@string/panel_select"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <!-- 单次翻译按钮 -->
+    <TextView
+        android:id="@+id/btnTranslateOnce"
+        android:layout_width="48dp"
+        android:layout_height="34dp"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_panel_btn"
+        android:gravity="center"
+        android:text="@string/panel_once"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <!-- 自动扫描开关按钮 -->
+    <TextView
+        android:id="@+id/btnToggleAuto"
+        android:layout_width="48dp"
+        android:layout_height="34dp"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_panel_btn"
+        android:gravity="center"
+        android:text="@string/panel_auto_off"
+        android:textColor="#FFFFFF"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+</LinearLayout>

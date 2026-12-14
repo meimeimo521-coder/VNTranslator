@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="color_primary">#3F6DF6</color>
+    <color name="color_primary_dark">#2A52CC</color>
+    <color name="color_secondary">#00A896</color>
+    <color name="color_danger">#D32F2F</color>
+    <color name="color_surface_bg">#F5F7FB</color>
+    <color name="color_card_bg">#FFFFFF</color>
+    <color name="color_text_primary">#1A202C</color>
+    <color name="color_text_secondary">#5A6577</color>
+    <color name="color_white">#FFFFFF</color>
+</resources>
