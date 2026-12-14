@@ -13,7 +13,7 @@
     <TextView
         android:id="@+id/tvDragHandle"
         android:layout_width="48dp"
-        android:layout_height="20dp"
+        android:layout_height="18dp"
         android:gravity="center"
         android:text="≡"
         android:textColor="#B3FFFFFF"
@@ -24,7 +24,7 @@
     <TextView
         android:id="@+id/btnSelectArea"
         android:layout_width="48dp"
-        android:layout_height="34dp"
+        android:layout_height="32dp"
         android:layout_marginTop="4dp"
         android:background="@drawable/bg_panel_btn"
         android:gravity="center"
@@ -37,8 +37,8 @@
     <TextView
         android:id="@+id/btnTranslateOnce"
         android:layout_width="48dp"
-        android:layout_height="34dp"
-        android:layout_marginTop="6dp"
+        android:layout_height="32dp"
+        android:layout_marginTop="5dp"
         android:background="@drawable/bg_panel_btn"
         android:gravity="center"
         android:text="@string/panel_once"
@@ -50,11 +50,24 @@
     <TextView
         android:id="@+id/btnToggleAuto"
         android:layout_width="48dp"
-        android:layout_height="34dp"
-        android:layout_marginTop="6dp"
+        android:layout_height="32dp"
+        android:layout_marginTop="5dp"
         android:background="@drawable/bg_panel_btn"
         android:gravity="center"
         android:text="@string/panel_auto_off"
+        android:textColor="#FFFFFF"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+    <!-- 离线/在线实时双模切换按钮 -->
+    <TextView
+        android:id="@+id/btnToggleMode"
+        android:layout_width="48dp"
+        android:layout_height="32dp"
+        android:layout_marginTop="5dp"
+        android:background="@drawable/bg_panel_btn"
+        android:gravity="center"
+        android:text="@string/panel_mode_online"
         android:textColor="#FFFFFF"
         android:textSize="11sp"
         android:textStyle="bold" />

@@ -1,6 +1,7 @@
 package com.vntranslator.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Rect
 import kotlin.math.roundToInt
 
@@ -39,6 +40,20 @@ class PrefsManager(context: Context) {
             val safeValue = value.coerceAtLeast(MIN_SCAN_INTERVAL_SEC)
             prefs.edit().putFloat(KEY_SCAN_INTERVAL, safeValue).apply()
         }
+
+    var isOfflineMode: Boolean
+        get() = prefs.getBoolean(KEY_IS_OFFLINE_MODE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_IS_OFFLINE_MODE, value).apply()
+        }
+
+    fun registerChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
 
     fun hasCustomRect(): Boolean {
         return prefs.getBoolean(KEY_HAS_RECT, false)
@@ -127,6 +142,7 @@ class PrefsManager(context: Context) {
         private const val KEY_API_KEY = "api_key"
         private const val KEY_MODEL_NAME = "model_name"
         private const val KEY_SCAN_INTERVAL = "scan_interval_sec"
+        const val KEY_IS_OFFLINE_MODE = "is_offline_mode"
 
         private const val KEY_HAS_RECT = "has_capture_rect"
         private const val KEY_RECT_LEFT = "rect_left"
@@ -139,6 +155,6 @@ class PrefsManager(context: Context) {
         const val DEFAULT_API_URL = "https://api.siliconflow.cn/v1/chat/completions"
         const val DEFAULT_MODEL_NAME = "Qwen/Qwen2.5-7B-Instruct"
         const val DEFAULT_SCAN_INTERVAL_SEC = 1.2f
-        const val MIN_SCAN_INTERVAL_SEC = 0.5f
+        const val MIN_SCAN_INTERVAL_SEC = 0.3f
     }
 }

@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -49,14 +50,15 @@ import kotlin.math.roundToInt
 /**
  * 核心悬浮翻译前台服务：
  * 1. 持有 MediaProjection + VirtualDisplay + ImageReader 按需截屏
- * 2. 提供可拖动悬浮控制台（框选 / 单次 / 自动开关）与全屏框选蒙层
- * 3. 使用离线 ML Kit 识别英文台词并去重，调用 OpenAI 兼容接口翻译后在译文悬浮窗显示
+ * 2. 提供可拖动悬浮控制台（框选 / 单次 / 自动开关 / 离线在线双模切换）与全屏框选蒙层
+ * 3. 使用离线 ML Kit 识别英文台词并去重，按当前模式分流至离线 ML Kit 或在线 OpenAI 接口翻译
  */
 class FloatingTranslateService : Service() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var prefsManager: PrefsManager
     private lateinit var translator: OpenAiTranslator
+    private lateinit var offlineTranslator: OfflineTranslator
     private lateinit var textRecognizer: TextRecognizer
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -76,6 +78,7 @@ class FloatingTranslateService : Service() {
     private var panelView: View? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var btnToggleAuto: TextView? = null
+    private var btnToggleMode: TextView? = null
 
     private var translationView: View? = null
     private var translationParams: WindowManager.LayoutParams? = null
@@ -92,6 +95,16 @@ class FloatingTranslateService : Service() {
     private var activeHttpCall: Call? = null
     private var lastSourceText: String = ""
     private var lastNormalizedText: String = ""
+    private var lastKnownOfflineMode: Boolean = false
+
+    private val prefsChangeListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == PrefsManager.KEY_IS_OFFLINE_MODE) {
+                mainHandler.post {
+                    onTranslationModeSynced()
+                }
+            }
+        }
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -114,7 +127,7 @@ class FloatingTranslateService : Service() {
             }
             val delayMs = (prefsManager.scanIntervalSec * 1000f)
                 .roundToInt()
-                .coerceAtLeast(500)
+                .coerceAtLeast(300)
                 .toLong()
             mainHandler.postDelayed(this, delayMs)
         }
@@ -124,7 +137,10 @@ class FloatingTranslateService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefsManager = PrefsManager(this)
+        lastKnownOfflineMode = prefsManager.isOfflineMode
+        prefsManager.registerChangeListener(prefsChangeListener)
         translator = OpenAiTranslator()
+        offlineTranslator = OfflineTranslator()
         textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         updateScreenMetrics()
     }
@@ -208,10 +224,14 @@ class FloatingTranslateService : Service() {
             lastFullScreenBitmap = null
         }
 
+        prefsManager.unregisterChangeListener(prefsChangeListener)
+
         try {
             textRecognizer.close()
         } catch (_: Exception) {
         }
+
+        offlineTranslator.close()
 
         super.onDestroy()
     }
@@ -372,9 +392,11 @@ class FloatingTranslateService : Service() {
         val btnSelect = view.findViewById<TextView>(R.id.btnSelectArea)
         val btnOnce = view.findViewById<TextView>(R.id.btnTranslateOnce)
         val btnAuto = view.findViewById<TextView>(R.id.btnToggleAuto)
+        val btnMode = view.findViewById<TextView>(R.id.btnToggleMode)
         btnToggleAuto = btnAuto
+        btnToggleMode = btnMode
 
-        // 为拖动把手与三个按钮绑定统一的「拖动移动 + 轻点触发」手势，单手操作更顺滑
+        // 为拖动把手与四个按钮绑定统一的「拖动移动 + 轻点触发」手势，单手操作更顺滑
         attachDragOrClickTouch(dragHandle, view, params, onClick = null)
         attachDragOrClickTouch(btnSelect, view, params) {
             openSelectionOverlay()
@@ -385,11 +407,15 @@ class FloatingTranslateService : Service() {
         attachDragOrClickTouch(btnAuto, view, params) {
             toggleAutoMode()
         }
+        attachDragOrClickTouch(btnMode, view, params) {
+            toggleTranslationMode()
+        }
 
         windowManager.addView(view, params)
         panelView = view
         panelParams = params
         updateAutoButtonAppearance()
+        updateModeButtonAppearance()
     }
 
     private fun createTranslationOverlay() {
@@ -446,7 +472,7 @@ class FloatingTranslateService : Service() {
         panelView?.let { pv ->
             panelParams?.let { pp ->
                 pp.x = pp.x.coerceIn(0, (screenWidth - (60 * density).roundToInt()).coerceAtLeast(0))
-                pp.y = pp.y.coerceIn(0, (screenHeight - (160 * density).roundToInt()).coerceAtLeast(0))
+                pp.y = pp.y.coerceIn(0, (screenHeight - (205 * density).roundToInt()).coerceAtLeast(0))
                 try {
                     windowManager.updateViewLayout(pv, pp)
                 } catch (_: Exception) {
@@ -545,6 +571,7 @@ class FloatingTranslateService : Service() {
         panelView = null
         panelParams = null
         btnToggleAuto = null
+        btnToggleMode = null
 
         translationView?.let { view ->
             try {
@@ -581,6 +608,41 @@ class FloatingTranslateService : Service() {
             btn.setBackgroundResource(R.drawable.bg_panel_btn_active)
         } else {
             btn.setText(R.string.panel_auto_off)
+            btn.setBackgroundResource(R.drawable.bg_panel_btn)
+        }
+    }
+
+    private fun toggleTranslationMode() {
+        val nextOffline = !prefsManager.isOfflineMode
+        prefsManager.isOfflineMode = nextOffline
+        onTranslationModeSynced()
+        val modeTip = if (nextOffline) "已切换为离线翻译" else "已切换为在线 API 翻译"
+        Toast.makeText(this, modeTip, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun onTranslationModeSynced() {
+        val currentOffline = prefsManager.isOfflineMode
+        updateModeButtonAppearance()
+        if (currentOffline != lastKnownOfflineMode) {
+            lastKnownOfflineMode = currentOffline
+            // 切换模式后使旧请求失效并清空上次去重原文，方便立即用新引擎重翻当前句
+            requestTokenGen.incrementAndGet()
+            activeHttpCall?.cancel()
+            activeHttpCall = null
+            isPipelineBusy.set(false)
+            lastSourceText = ""
+            lastNormalizedText = ""
+            forceRescanCurrentFrame = true
+        }
+    }
+
+    private fun updateModeButtonAppearance() {
+        val btn = btnToggleMode ?: return
+        if (prefsManager.isOfflineMode) {
+            btn.setText(R.string.panel_mode_offline)
+            btn.setBackgroundResource(R.drawable.bg_panel_btn_offline)
+        } else {
+            btn.setText(R.string.panel_mode_online)
             btn.setBackgroundResource(R.drawable.bg_panel_btn)
         }
     }
@@ -655,25 +717,49 @@ class FloatingTranslateService : Service() {
 
                     showTranslationMessage("翻译中...")
 
-                    activeHttpCall = translator.translateAsync(
-                        apiUrl = prefsManager.apiUrl,
-                        apiKey = prefsManager.apiKey,
-                        model = prefsManager.modelName,
-                        englishText = mergedText
-                    ) { result ->
-                        mainHandler.post {
-                            if (!isRunning || currentToken != requestTokenGen.get()) return@post
-                            activeHttpCall = null
-                            isPipelineBusy.set(false)
-                            result.onSuccess { translated ->
-                                lastSourceText = mergedText
-                                lastNormalizedText = normalized
-                                showTranslationMessage(translated)
-                            }.onFailure { error ->
-                                // 记录本次失败的归一化文本，防止自动模式每秒对同一句台词重复报错刷屏；手动点击单次仍可重试
-                                lastNormalizedText = normalized
-                                val errMsg = error.message ?: "未知错误"
-                                showTranslationMessage("翻译失败：$errMsg")
+                    if (prefsManager.isOfflineMode) {
+                        offlineTranslator.translate(
+                            text = mergedText,
+                            onSuccess = { translated ->
+                                mainHandler.post {
+                                    if (!isRunning || currentToken != requestTokenGen.get()) return@post
+                                    isPipelineBusy.set(false)
+                                    lastSourceText = mergedText
+                                    lastNormalizedText = normalized
+                                    showTranslationMessage(translated)
+                                }
+                            },
+                            onError = { errMsg ->
+                                mainHandler.post {
+                                    if (!isRunning || currentToken != requestTokenGen.get()) return@post
+                                    isPipelineBusy.set(false)
+                                    // 记录本次失败的归一化文本避免自动模式高频刷屏；手动单次或切换模式仍可立刻重试
+                                    lastNormalizedText = normalized
+                                    showTranslationMessage(errMsg)
+                                }
+                            }
+                        )
+                    } else {
+                        activeHttpCall = translator.translateAsync(
+                            apiUrl = prefsManager.apiUrl,
+                            apiKey = prefsManager.apiKey,
+                            model = prefsManager.modelName,
+                            englishText = mergedText
+                        ) { result ->
+                            mainHandler.post {
+                                if (!isRunning || currentToken != requestTokenGen.get()) return@post
+                                activeHttpCall = null
+                                isPipelineBusy.set(false)
+                                result.onSuccess { translated ->
+                                    lastSourceText = mergedText
+                                    lastNormalizedText = normalized
+                                    showTranslationMessage(translated)
+                                }.onFailure { error ->
+                                    // 记录本次失败的归一化文本，防止自动模式每秒对同一句台词重复报错刷屏；手动点击单次仍可重试
+                                    lastNormalizedText = normalized
+                                    val errMsg = error.message ?: "未知错误"
+                                    showTranslationMessage("翻译失败：$errMsg")
+                                }
                             }
                         }
                     }

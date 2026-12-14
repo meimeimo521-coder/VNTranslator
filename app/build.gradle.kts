@@ -11,8 +11,8 @@ android {
         applicationId = "com.vntranslator.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {
@@ -42,6 +42,9 @@ dependencies {
 
     // Google ML Kit 离线拉丁文 OCR 识别库（内置模型，无需 GMS 与联网）
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    // Google ML Kit 纯离线设备端翻译库（支持英译中离线模型按需下载）
+    implementation("com.google.mlkit:translate:17.0.3")
 
     // OkHttp 网络请求客户端（JSON 解析使用安卓自带 org.json）
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

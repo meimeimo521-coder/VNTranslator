@@ -1,13 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">VNTranslator</string>
-    <string name="app_subtitle">视觉小说屏幕实时悬浮翻译</string>
+    <string name="app_subtitle">视觉小说屏幕实时悬浮翻译 v1.1</string>
 
-    <string name="section_api_config">翻译接口配置</string>
+    <string name="section_api_config">在线 API 翻译配置</string>
     <string name="hint_api_url">API Base URL</string>
     <string name="hint_api_key">API Key（仅保存在本机）</string>
     <string name="hint_model_name">Model 名称</string>
-    <string name="hint_scan_interval">自动扫描间隔（秒）</string>
+    <string name="hint_scan_interval">自动扫描间隔（秒，最低 0.3）</string>
+
+    <string name="section_offline_config">离线翻译（英译中，约 30MB）</string>
+    <string name="offline_status_checking">离线模型：检测中...</string>
+    <string name="offline_status_not_downloaded">离线模型：未下载</string>
+    <string name="offline_status_downloading">正在下载模型（需短暂开启代理）...</string>
+    <string name="offline_status_ready">离线模型：已就绪</string>
+    <string name="btn_download_offline_model">下载/检查离线模型</string>
+    <string name="cb_offline_mode">默认启用离线翻译（0.1秒极速出字）</string>
 
     <string name="btn_grant_overlay">授予悬浮窗权限</string>
     <string name="btn_start_service">启动悬浮翻译</string>
@@ -17,10 +25,12 @@
     <string name="panel_once">单次</string>
     <string name="panel_auto_off">自动关</string>
     <string name="panel_auto_on">自动开</string>
+    <string name="panel_mode_offline">离线</string>
+    <string name="panel_mode_online">在线</string>
 
     <string name="notification_channel_name">悬浮翻译服务</string>
     <string name="notification_title">VNTranslator 正在运行</string>
-    <string name="notification_content">点击悬浮控制台可框选台词区域或开启自动翻译</string>
+    <string name="notification_content">点击悬浮控制台可切换离线/在线模式、框选区域或自动翻译</string>
 
-    <string name="usage_tips">使用说明：\n1. 填写 API Key 并点击「授予悬浮窗权限」。\n2. 点击「启动悬浮翻译」并允许录屏权限，随后切换到视觉小说游戏。\n3. 点击右侧悬浮条的「框选」拖动框定英文对话框（未框选默认截取屏幕底部 30%）。\n4. 点击「单次」立即翻译，或点击「自动关」开启定时自动扫描；译文框支持拖动，轻点可隐藏。</string>
+    <string name="usage_tips">使用说明：\n1. 在线模式请填写 API Key；离线模式请先开启代理点击「下载/检查离线模型」（下载一次后即可永久断网使用）。\n2. 点击「授予悬浮窗权限」，再点击「启动悬浮翻译」允许录屏后切入游戏。\n3. 悬浮控制条支持随时点击「离线/在线」实时双模切换、「框选」台词框、「单次」翻译或「自动」轮询；译文框可拖动、轻点可隐藏。</string>
 </resources>

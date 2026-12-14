@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -16,15 +17,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.textfield.TextInputEditText
 
 /**
  * 主配置与启动界面：
- * 持久化管理 API URL、API Key、Model 与扫描间隔，并负责申请悬浮窗、通知及录屏权限
+ * 持久化管理在线 API 与离线 ML Kit 双模配置，支持下载离线模型及申请悬浮窗、通知、录屏权限
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var prefsManager: PrefsManager
+    private lateinit var offlineTranslator: OfflineTranslator
 
     private lateinit var tvStatus: TextView
     private lateinit var etApiUrl: TextInputEditText
@@ -32,9 +35,27 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etModel: TextInputEditText
     private lateinit var etInterval: TextInputEditText
 
+    private lateinit var tvOfflineModelStatus: TextView
+    private lateinit var btnDownloadOfflineModel: MaterialButton
+    private lateinit var cbOfflineMode: MaterialCheckBox
+
     private lateinit var btnOverlayPermission: MaterialButton
     private lateinit var btnStartService: MaterialButton
     private lateinit var btnStopService: MaterialButton
+
+    private var isDownloadingModel = false
+    private var isSyncingOfflineCheckbox = false
+
+    // 监听悬浮窗实时切换离线/在线模式，保持主界面复选框与顶部状态同步
+    private val prefsChangeListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == PrefsManager.KEY_IS_OFFLINE_MODE) {
+                runOnUiThread {
+                    syncOfflineCheckboxFromPrefs()
+                    refreshStatusText()
+                }
+            }
+        }
 
     // Android 13+ 通知权限申请回调
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -71,20 +92,34 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         prefsManager = PrefsManager(this)
+        offlineTranslator = OfflineTranslator()
+
         bindViews()
         loadSavedSettings()
         setupListeners()
+        checkOfflineModelStatus()
         refreshStatusText()
     }
 
     override fun onResume() {
         super.onResume()
+        prefsManager.registerChangeListener(prefsChangeListener)
+        syncOfflineCheckboxFromPrefs()
+        if (!isDownloadingModel) {
+            checkOfflineModelStatus()
+        }
         refreshStatusText()
     }
 
     override fun onPause() {
-        super.onPause()
+        prefsManager.unregisterChangeListener(prefsChangeListener)
         saveCurrentSettings()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        offlineTranslator.close()
+        super.onDestroy()
     }
 
     private fun bindViews() {
@@ -93,6 +128,10 @@ class MainActivity : AppCompatActivity() {
         etApiKey = findViewById(R.id.etApiKey)
         etModel = findViewById(R.id.etModel)
         etInterval = findViewById(R.id.etInterval)
+
+        tvOfflineModelStatus = findViewById(R.id.tvOfflineModelStatus)
+        btnDownloadOfflineModel = findViewById(R.id.btnDownloadOfflineModel)
+        cbOfflineMode = findViewById(R.id.cbOfflineMode)
 
         btnOverlayPermission = findViewById(R.id.btnOverlayPermission)
         btnStartService = findViewById(R.id.btnStartService)
@@ -104,6 +143,13 @@ class MainActivity : AppCompatActivity() {
         etApiKey.setText(prefsManager.apiKey)
         etModel.setText(prefsManager.modelName.ifBlank { PrefsManager.DEFAULT_MODEL_NAME })
         etInterval.setText(prefsManager.scanIntervalSec.toString())
+        syncOfflineCheckboxFromPrefs()
+    }
+
+    private fun syncOfflineCheckboxFromPrefs() {
+        isSyncingOfflineCheckbox = true
+        cbOfflineMode.isChecked = prefsManager.isOfflineMode
+        isSyncingOfflineCheckbox = false
     }
 
     private fun saveCurrentSettings() {
@@ -121,7 +167,65 @@ class MainActivity : AppCompatActivity() {
         prefsManager.scanIntervalSec = clampedInterval
     }
 
+    private fun checkOfflineModelStatus() {
+        offlineTranslator.isModelDownloaded { downloaded ->
+            if (isFinishing || isDestroyed || isDownloadingModel) return@isModelDownloaded
+            if (downloaded) {
+                tvOfflineModelStatus.text = getString(R.string.offline_status_ready)
+                tvOfflineModelStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.color_secondary)
+                )
+            } else {
+                tvOfflineModelStatus.text = getString(R.string.offline_status_not_downloaded)
+                tvOfflineModelStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.color_text_secondary)
+                )
+            }
+        }
+    }
+
+    private fun startOfflineModelDownload() {
+        if (isDownloadingModel) return
+        isDownloadingModel = true
+        btnDownloadOfflineModel.isEnabled = false
+        tvOfflineModelStatus.text = getString(R.string.offline_status_downloading)
+        tvOfflineModelStatus.setTextColor(ContextCompat.getColor(this, R.color.color_primary))
+
+        offlineTranslator.downloadModel(
+            onSuccess = {
+                if (isFinishing || isDestroyed) return@downloadModel
+                isDownloadingModel = false
+                btnDownloadOfflineModel.isEnabled = true
+                tvOfflineModelStatus.text = getString(R.string.offline_status_ready)
+                tvOfflineModelStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.color_secondary)
+                )
+                Toast.makeText(this, "离线翻译模型已就绪", Toast.LENGTH_SHORT).show()
+            },
+            onError = { reason ->
+                if (isFinishing || isDestroyed) return@downloadModel
+                isDownloadingModel = false
+                btnDownloadOfflineModel.isEnabled = true
+                tvOfflineModelStatus.text = "离线模型：下载失败（$reason）"
+                tvOfflineModelStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.color_danger)
+                )
+                Toast.makeText(this, "模型下载失败：$reason", Toast.LENGTH_LONG).show()
+            }
+        )
+    }
+
     private fun setupListeners() {
+        btnDownloadOfflineModel.setOnClickListener {
+            startOfflineModelDownload()
+        }
+
+        cbOfflineMode.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingOfflineCheckbox) return@setOnCheckedChangeListener
+            prefsManager.isOfflineMode = isChecked
+            refreshStatusText()
+        }
+
         btnOverlayPermission.setOnClickListener {
             saveCurrentSettings()
             if (Settings.canDrawOverlays(this)) {
@@ -141,8 +245,8 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            if (prefsManager.apiKey.isBlank()) {
-                Toast.makeText(this, "提示：尚未填写 API Key，翻译时会报错提醒", Toast.LENGTH_SHORT).show()
+            if (!prefsManager.isOfflineMode && prefsManager.apiKey.isBlank()) {
+                Toast.makeText(this, "提示：在线模式尚未填写 API Key，也可在悬浮条随时切为离线", Toast.LENGTH_SHORT).show()
             }
 
             // Android 13+ 先检查并申请通知权限，再发起 MediaProjection 录屏授权
@@ -183,7 +287,8 @@ class MainActivity : AppCompatActivity() {
     private fun refreshStatusText() {
         val overlayState = if (Settings.canDrawOverlays(this)) "已授权" else "未授权"
         val serviceState = if (FloatingTranslateService.isRunning) "运行中" else "未启动"
+        val modeState = if (prefsManager.isOfflineMode) "离线极速" else "在线 API"
         val regionDesc = prefsManager.getCaptureRectDescription()
-        tvStatus.text = "悬浮窗：$overlayState  |  服务：$serviceState\n识别区域：$regionDesc"
+        tvStatus.text = "悬浮窗：$overlayState  |  服务：$serviceState  |  模式：$modeState\n识别区域：$regionDesc"
     }
 }
